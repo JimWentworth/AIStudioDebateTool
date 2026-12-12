@@ -7,7 +7,8 @@ import {
   findActiveBeatIndex,
   getNextTurnDescriptor,
 } from './lib/debateEngine';
-import type { DebateSession, DebateTurn, VisitorVoteTally } from './types/debate';
+import { resolveApiUrl } from './lib/apiClient';
+import type { DebateSession, DebateTurn, SpeakerId, VisitorVoteTally } from './types/debate';
 import { KioskLobby } from './components/KioskLobby';
 import { DebateStage } from './components/DebateStage';
 import { ExhibitDrawers } from './components/ExhibitDrawers';
@@ -71,6 +72,7 @@ export default function App() {
 
   const [activeDrawer, setActiveDrawer] = useState<'sources' | 'transcript' | null>(null);
   const [activeModal, setActiveModal] = useState<'blueprint' | 'reel' | null>(null);
+  const [backendAvailable, setBackendAvailable] = useState<boolean>(true);
   const [voteTally, setVoteTally] = useState<VisitorVoteTally>(() =>
     loadVoteTally(FEATURED_AI_ALIGNMENT_SESSION.id),
   );
@@ -109,7 +111,36 @@ export default function App() {
     if (audioElRef.current) {
       audioElRef.current.pause();
     }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
     setAudioLevels(undefined);
+  }, []);
+
+  // Detect whether the Express backend is reachable (false on pure static GitHub Pages)
+  useEffect(() => {
+    let active = true;
+    const probeBackend = async () => {
+      try {
+        const res = await fetch(resolveApiUrl('/api/health'), {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        });
+        if (!active) return;
+        if (!res.ok) {
+          setBackendAvailable(false);
+          return;
+        }
+        const contentType = res.headers.get('content-type') || '';
+        setBackendAvailable(contentType.includes('application/json'));
+      } catch {
+        if (active) setBackendAvailable(false);
+      }
+    };
+    void probeBackend();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Load poll state whenever session switches
@@ -139,7 +170,7 @@ export default function App() {
       );
 
       try {
-        const res = await fetch('/api/debate/turn', {
+        const res = await fetch(resolveApiUrl('/api/debate/turn'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -195,12 +226,19 @@ export default function App() {
 
   // Launch custom live topic from Kiosk Lobby
   const handleStartCustomDebate = async (topic: string) => {
+    if (!backendAvailable) {
+      setStartError(
+        'Live web-researched custom debates require the Node backend (run via GitHub Codespaces, local `npm run dev`, or set VITE_API_BASE_URL). You can play the complete 5-round Featured Exhibit directly on GitHub Pages.',
+      );
+      return;
+    }
+
     setIsStartingLive(true);
     setStartError(null);
     stopAudio();
 
     try {
-      const setupRes = await fetch('/api/debate/setup', {
+      const setupRes = await fetch(resolveApiUrl('/api/debate/setup'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic }),
@@ -215,7 +253,7 @@ export default function App() {
         throw new Error(setupData.error || 'Failed to frame debate topic.');
       }
 
-      const firstTurnRes = await fetch('/api/debate/turn', {
+      const firstTurnRes = await fetch(resolveApiUrl('/api/debate/turn'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -277,42 +315,46 @@ export default function App() {
     setIsPlaying(true);
   };
 
-  // Synthesize or retrieve cached Gemini TTS WAV for a turn
-  const fetchTurnAudioUrl = useCallback(async (turn: DebateTurn): Promise<string | null> => {
-    const cached = audioCacheRef.current.get(turn.id);
-    if (cached) return cached;
+  // Synthesize or retrieve cached Gemini TTS WAV for a turn (skipped in pure static GitHub Pages mode)
+  const fetchTurnAudioUrl = useCallback(
+    async (turn: DebateTurn): Promise<string | null> => {
+      if (!backendAvailable) return null;
+      const cached = audioCacheRef.current.get(turn.id);
+      if (cached) return cached;
 
-    try {
-      setAudioLoading(true);
-      const res = await fetch('/api/debate/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: turn.fullText,
-          speaker: turn.speaker,
-        }),
-      });
-      if (!res.ok) {
+      try {
+        setAudioLoading(true);
+        const res = await fetch(resolveApiUrl('/api/debate/tts'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: turn.fullText,
+            speaker: turn.speaker,
+          }),
+        });
+        if (!res.ok) {
+          return null;
+        }
+        const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
+        if (!data.audioBase64) return null;
+
+        const binary = atob(data.audioBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: data.mimeType || 'audio/wav' });
+        const url = URL.createObjectURL(blob);
+        audioCacheRef.current.set(turn.id, url);
+        return url;
+      } catch {
         return null;
+      } finally {
+        setAudioLoading(false);
       }
-      const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
-      if (!data.audioBase64) return null;
-
-      const binary = atob(data.audioBase64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i += 1) {
-        bytes[i] = binary.charCodeAt(i);
-      }
-      const blob = new Blob([bytes], { type: data.mimeType || 'audio/wav' });
-      const url = URL.createObjectURL(blob);
-      audioCacheRef.current.set(turn.id, url);
-      return url;
-    } catch {
-      return null;
-    } finally {
-      setAudioLoading(false);
-    }
-  }, []);
+    },
+    [backendAvailable],
+  );
 
   // Advance to next turn or trigger next research round automatically
   const advanceAfterTurnComplete = useCallback(() => {
@@ -354,12 +396,33 @@ export default function App() {
     const turnId = currentTurn.id;
     activeTurnIdRef.current = turnId;
 
-    const runSilentTimeline = () => {
+    const runBrowserSpeechOrSilentTimeline = (useBrowserSpeech: boolean) => {
       const totalMs = estimateTurnDurationMs(currentTurn.beats);
       const ranges = computeBeatRanges(currentTurn.beats, totalMs);
       const beatStart = ranges[currentBeatIndex]?.startMs ?? 0;
       elapsedOffsetRef.current = beatStart;
       timerStartRef.current = performance.now();
+
+      const speakBeat = (caption: string, speakerId: SpeakerId) => {
+        if (!useBrowserSpeech || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+          return;
+        }
+        try {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(caption);
+          utterance.rate = speakerId === 'A' ? 1.04 : 0.96;
+          utterance.pitch = speakerId === 'A' ? 1.12 : 0.86;
+          window.speechSynthesis.speak(utterance);
+        } catch {
+          // Ignore browser speech errors
+        }
+      };
+
+      let lastSpokenIndex = -1;
+      if (useBrowserSpeech && currentTurn.beats[currentBeatIndex]) {
+        lastSpokenIndex = currentBeatIndex;
+        speakBeat(currentTurn.beats[currentBeatIndex].caption, currentTurn.speaker);
+      }
 
       const tick = (now: number) => {
         if (cancelled) return;
@@ -370,6 +433,10 @@ export default function App() {
           return;
         }
         const nextBeatIdx = findActiveBeatIndex(ranges, elapsed);
+        if (nextBeatIdx !== lastSpokenIndex && currentTurn.beats[nextBeatIdx]) {
+          lastSpokenIndex = nextBeatIdx;
+          speakBeat(currentTurn.beats[nextBeatIdx].caption, currentTurn.speaker);
+        }
         setCurrentBeatIndex(nextBeatIdx);
         setTurnProgress(elapsed / totalMs);
         rafId = requestAnimationFrame(tick);
@@ -379,7 +446,7 @@ export default function App() {
 
     const startAudioOrFallback = async () => {
       if (!voiceEnabled) {
-        runSilentTimeline();
+        runBrowserSpeechOrSilentTimeline(false);
         return;
       }
 
@@ -387,8 +454,8 @@ export default function App() {
       if (cancelled) return;
 
       if (!audioUrl) {
-        // Graceful fallback to timed caption narration when TTS is unavailable
-        runSilentTimeline();
+        // Static GitHub Pages or unavailable TTS: narrate with built-in browser SpeechSynthesis
+        runBrowserSpeechOrSilentTimeline(true);
         return;
       }
 
@@ -474,7 +541,7 @@ export default function App() {
       } catch {
         // Browser autoplay blocked or audio error: run timed caption playback seamlessly
         if (!cancelled) {
-          runSilentTimeline();
+          runBrowserSpeechOrSilentTimeline(false);
         }
       }
     };
@@ -487,6 +554,9 @@ export default function App() {
       if (audioElRef.current) {
         audioElRef.current.pause();
         audioElRef.current.onended = null;
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
       }
       setAudioLevels(undefined);
     };

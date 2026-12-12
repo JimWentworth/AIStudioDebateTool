@@ -16,6 +16,7 @@ import {
   normalizeGroundingSources,
   sanitizeVisualType,
 } from './groundingParser';
+import { resolveApiUrl, resolvePublicAssetUrl } from './apiClient';
 import type { DebateBeat, DebateSession } from '../types/debate';
 
 const sampleBeats: DebateBeat[] = [
@@ -179,3 +180,20 @@ test('collectAllSources and formatTranscriptMarkdown produce clean output', () =
   assert.ok(md.includes('# TEST TOPIC — The Debate'));
   assert.ok(md.includes('[Reference One](https://example.org/ref1)'));
 });
+
+test('resolveApiUrl and resolvePublicAssetUrl support root and GitHub Pages subpaths', () => {
+  assert.equal(resolveApiUrl('/api/health', ''), '/api/health');
+  assert.equal(
+    resolveApiUrl('/api/debate/turn', 'https://api.example.com/'),
+    'https://api.example.com/api/debate/turn',
+  );
+  assert.equal(
+    resolvePublicAssetUrl('assets/aistudio/video.mp4', './'),
+    './assets/aistudio/video.mp4',
+  );
+  assert.equal(
+    resolvePublicAssetUrl('/assets/aistudio/video.mp4', '/debate-pavilion/'),
+    '/debate-pavilion/assets/aistudio/video.mp4',
+  );
+});
+

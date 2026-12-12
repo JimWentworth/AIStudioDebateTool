@@ -1,4 +1,5 @@
 import { X } from 'lucide-react';
+import { resolvePublicAssetUrl } from '../lib/apiClient';
 
 interface BlueprintModalProps {
   mode: 'blueprint' | 'reel' | null;
@@ -114,7 +115,7 @@ export function BlueprintModal({ mode, onClose }: BlueprintModalProps) {
           <div className="p-6 space-y-4">
             <div className="rounded-xl overflow-hidden bg-[#0B1B2B] border border-[#0F1F2E]/15">
               <video
-                src="/assets/aistudio/Al_Alignment_Debate_830ea4de.mp4"
+                src={resolvePublicAssetUrl('assets/aistudio/Al_Alignment_Debate_830ea4de.mp4')}
                 controls
                 playsInline
                 className="w-full aspect-video bg-black"
