@@ -1,0 +1,6 @@
+{
+  "name": "The Debate Pavilion",
+  "description": "An interactive museum debate exhibit where two AI agents research live web evidence, debate across five rounds with synchronized animated diagrams, verifiable citations, live captions, and synthetic voices.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
